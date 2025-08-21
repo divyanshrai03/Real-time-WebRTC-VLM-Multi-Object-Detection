@@ -1,0 +1,16 @@
+body {
+    text-align: center;
+    background: #111;
+    color: #fff;
+}
+video, canvas {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    top: 80px;
+    border: 2px solid white;
+    max-width: 90%;
+}
+canvas {
+    pointer-events: none;
+}

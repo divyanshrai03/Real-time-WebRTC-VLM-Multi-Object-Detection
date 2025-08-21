@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>YOLOv5 Debug</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 800px;
+      margin: 0 auto;
+      padding: 20px;
+      background: #f0f0f0;
+    }
+    #container {
+      position: relative;
+      width: 640px;
+      height: 480px;
+      margin: 20px 0;
+      border: 2px solid #333;
+    }
+    video, canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 640px;
+      height: 480px;
+    }
+    canvas {
+      pointer-events: none;
+    }
+    #status, #log {
+      background: white;
+      padding: 15px;
+      margin: 10px 0;
+      border-radius: 5px;
+      border: 1px solid #ddd;
+    }
+    #log {
+      height: 200px;
+      overflow-y: scroll;
+      font-family: monospace;
+      font-size: 12px;
+    }
+    button {
+      background: #4CAF50;
+      color: white;
+      padding: 10px 20px;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      margin: 5px;
+    }
+    button:hover {
+      background: #45a049;
+    }
+    .error { color: red; }
+    .success { color: green; }
+    .info { color: blue; }
+  </style>
+</head>
+<body>
+  <h1>YOLOv5 Object Detection Debug</h1>
+  
+  <div id="status">Status: Initializing...</div>
+  
+  <button onclick="testServer()">Test Server</button>
+  <button onclick="startCamera()">Start Camera</button>
+  <button onclick="sendSingleFrame()">Send Single Frame</button>
+  <button onclick="toggleDetection()">Toggle Auto Detection</button>
+  <button onclick="clearLog()">Clear Log</button>
+  
+  <div id="container">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+  </div>
+  
+  <div id="log"></div>
+  
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const status = document.getElementById('status');
+    const log = document.getElementById('log');
+    
+    let isDetecting = false;
+    let detectionInterval = null;
+    
+    canvas.width = 640;
+    canvas.height = 480;
+    
+    function logMessage(message, type = 'info') {
+      const timestamp = new Date().toLocaleTimeString();
+      const className = type === 'error' ? 'error' : type === 'success' ? 'success' : 'info';
+      log.innerHTML += `<div class="${className}">[${timestamp}] ${message}</div>`;
+      log.scrollTop = log.scrollHeight;
+      console.log(message);
+    }
+    
+    function updateStatus(message, type = 'info') {
+      status.textContent = message;
+      status.className = type;
+      logMessage(message, type);
+    }
+    
+    async function testServer() {
+      try {
+        logMessage("Testing server connection...");
+        const response = await fetch('http://127.0.0.1:5000/test');
+        const data = await response.json();
+        
+        if (response.ok) {
+          logMessage(`Server test successful: ${JSON.stringify(data)}`, 'success');
+          updateStatus(`Server OK - Model: ${data.model_loaded}, Classes: ${data.classes_loaded}`, 'success');
+        } else {
+          logMessage(`Server test failed: ${response.status}`, 'error');
+        }
+      } catch (error) {
+        logMessage(`Server test error: ${error.message}`, 'error');
+        updateStatus("Server connection failed", 'error');
+      }
+    }
+    
+    async function startCamera() {
+      try {
+        logMessage("Requesting camera access...");
+        const stream = await navigator.mediaDevices.getUserMedia({ 
+          video: { width: 640, height: 480 }
+        });
+        
+        video.srcObject = stream;
+        logMessage("Camera started successfully", 'success');
+        updateStatus("Camera active", 'success');
+        
+        // Test server when camera starts
+        setTimeout(testServer, 1000);
+        
+      } catch (error) {
+        logMessage(`Camera error: ${error.message}`, 'error');
+        updateStatus("Camera access denied", 'error');
+      }
+    }
+    
+    async function sendSingleFrame() {
+      if (!video.videoWidth) {
+        logMessage("Video not ready", 'error');
+        return;
+      }
+      
+      try {
+        logMessage("Capturing frame...");
+        
+        // Create temporary canvas for capture
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = video.videoWidth;
+        tempCanvas.height = video.videoHeight;
+        const tempCtx = tempCanvas.getContext('2d');
+        tempCtx.drawImage(video, 0, 0);
+        
+        // Convert to base64
+        const imageData = tempCanvas.toDataURL('image/jpeg', 0.8);
+        logMessage(`Frame captured, size: ${imageData.length} chars`);
+        
+        // Send to server
+        logMessage("Sending frame to server...");
+        const startTime = performance.now();
+        
+        const response = await fetch('http://127.0.0.1:5000/detect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image: imageData })
+        });
+        
+        const endTime = performance.now();
+        logMessage(`Server response time: ${(endTime - startTime).toFixed(1)}ms`);
+        
+        if (!response.ok) {
+          const errorText = await response.text();
+          logMessage(`Server error ${response.status}: ${errorText}`, 'error');
+          return;
+        }
+        
+        const detections = await response.json();
+        logMessage(`Received ${Array.isArray(detections) ? detections.length : 'invalid'} detections`, 'success');
+        
+        // Clear canvas
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // Draw detections
+        if (Array.isArray(detections) && detections.length > 0) {
+          detections.forEach((det, index) => {
+            logMessage(`Detection ${index + 1}: ${det.label} (${(det.conf * 100).toFixed(1)}%) at [${det.bbox.join(',')}]`);
+            
+            const [x, y, w, h] = det.bbox;
+            
+            // Draw bounding box
+            ctx.strokeStyle = '#00ff00';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x, y, w, h);
+            
+            // Draw label
+            const label = `${det.label} ${Math.round(det.conf * 100)}%`;
+            ctx.font = '16px Arial';
+            ctx.fillStyle = '#00ff00';
+            ctx.fillText(label, x, y > 20 ? y - 5 : y + 20);
+          });
+          
+          updateStatus(`${detections.length} objects detected`, 'success');
+        } else {
+          updateStatus("No objects detected", 'info');
+        }
+        
+      } catch (error) {
+        logMessage(`Detection error: ${error.message}`, 'error');
+        updateStatus("Detection failed", 'error');
+      }
+    }
+    
+    function toggleDetection() {
+      if (isDetecting) {
+        clearInterval(detectionInterval);
+        isDetecting = false;
+        logMessage("Auto detection stopped");
+        updateStatus("Auto detection off", 'info');
+      } else {
+        detectionInterval = setInterval(sendSingleFrame, 1000); // Every 1 second
+        isDetecting = true;
+        logMessage("Auto detection started");
+        updateStatus("Auto detection on", 'info');
+      }
+    }
+    
+    function clearLog() {
+      log.innerHTML = '';
+    }
+    
+    // Auto-start camera when page loads
+    window.onload = function() {
+      logMessage("Page loaded, starting camera...");
+      startCamera();
+    };
+  </script>
+</body>
+</html>
